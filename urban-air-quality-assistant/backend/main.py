@@ -659,7 +659,14 @@ def action_plan_question(question: str) -> bool:
     # Do not treat indoor air improvement or general questions as the outdoor action plan
     if any(phrase in lowered for phrase in ("indoor", "purifier", "cooking", "cleaner air")):
         return False
-    return any(phrase in lowered for phrase in (
+    return any(phrase in lowered for phrase in (        "what should my family do",
+        "what should we do",
+        "what should i do",
+        "what can my family do",
+        "what can we do",
+        "what can i do",
+        "what do we do",
+        "what do i do",
         "action plan",
         "what should my family do today",
         "what should we do today",

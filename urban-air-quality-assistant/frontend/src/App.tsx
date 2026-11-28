@@ -334,6 +334,8 @@ function App() {
       result.hourly.time = Array.isArray(result.hourly.time)
         ? result.hourly.time
         : [];
+      setIndoorLoading(true);
+      setIndoorError("");
       setData(result);
 
       const recommendationResponse = await fetch(
