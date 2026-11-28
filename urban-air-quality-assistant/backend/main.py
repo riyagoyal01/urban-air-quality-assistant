@@ -66,9 +66,19 @@ def safe_host_repr(host: str | None) -> str:
     return re.sub(r"://([^:@]+):([^@]+)@", r"://\1:***@", host)
 
 
+def sanitize_log_text(text: str) -> str:
+    import re
+    cleaned = re.sub(r"Bearer\s+[^\s\"']+", "Bearer ***", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"key=[\w\.\-]+", "key=***", cleaned, flags=re.IGNORECASE)
+    if OLLAMA_API_KEY and OLLAMA_API_KEY.strip():
+        cleaned = cleaned.replace(OLLAMA_API_KEY.strip(), "***")
+    return cleaned
+
+
 OLLAMA_HOST = os.getenv("OLLAMA_HOST")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 OLLAMA_TIMEOUT_SECONDS = positive_float_env("OLLAMA_TIMEOUT_SECONDS", 60)
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
 AIR_QUALITY_TIMEOUT_SECONDS = positive_float_env("AIR_QUALITY_TIMEOUT_SECONDS", 20)
 LOCATION_TIMEOUT_SECONDS = positive_float_env("LOCATION_TIMEOUT_SECONDS", 15)
 BACKEND_HOST = os.getenv("BACKEND_HOST", "127.0.0.1")
@@ -704,10 +714,15 @@ def window_advice_question(question: str) -> bool:
 
 def call_ollama(messages: list[dict]) -> object:
     import inspect
-    client = ollama.Client(
-        host=OLLAMA_HOST,
-        timeout=OLLAMA_TIMEOUT_SECONDS,
-    )
+    client_kwargs = {
+        "host": OLLAMA_HOST,
+        "timeout": OLLAMA_TIMEOUT_SECONDS,
+    }
+    api_key = OLLAMA_API_KEY.strip() if (OLLAMA_API_KEY and OLLAMA_API_KEY.strip()) else None
+    if api_key:
+        client_kwargs["headers"] = {"Authorization": f"Bearer {api_key}"}
+
+    client = ollama.Client(**client_kwargs)
     try:
         chat_kwargs = {
             "model": OLLAMA_MODEL,
@@ -954,7 +969,7 @@ def chat(request: ChatRequest):
         logger.error(
             "Ollama request error: type=%s, detail=%s, host=%s, model=%s",
             type(exc).__name__,
-            str(exc),
+            sanitize_log_text(str(exc)),
             safe_host_repr(OLLAMA_HOST),
             OLLAMA_MODEL,
         )
@@ -977,7 +992,7 @@ def chat(request: ChatRequest):
         logger.error(
             "Ollama connection error: type=%s, detail=%s, host=%s, model=%s",
             type(exc).__name__,
-            str(exc),
+            sanitize_log_text(str(exc)),
             safe_host_repr(OLLAMA_HOST),
             OLLAMA_MODEL,
         )

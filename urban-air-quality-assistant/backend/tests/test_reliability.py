@@ -165,13 +165,16 @@ class ReliabilityTests(unittest.TestCase):
     def test_call_ollama_client_uses_configured_timeout(self):
         captured = {}
         class FakeClient:
-            def __init__(self, host=None, timeout=None):
+            def __init__(self, host=None, timeout=None, **kwargs):
                 self.host = host
                 self.timeout = timeout
+                self.headers = kwargs.get("headers")
                 self.closed = False
                 captured["timeout"] = timeout
+                captured["host"] = host
+                captured["headers"] = self.headers
 
-            def chat(self, model, messages):
+            def chat(self, model, messages, **kwargs):
                 return SimpleNamespace(
                     message=SimpleNamespace(content="ok")
                 )
@@ -183,6 +186,67 @@ class ReliabilityTests(unittest.TestCase):
             result = main.call_ollama([{"role": "user", "content": "test"}])
         self.assertTrue(hasattr(result, "message"))
         self.assertEqual(captured["timeout"], main.OLLAMA_TIMEOUT_SECONDS)
+
+    def test_call_ollama_local_mode_no_api_key(self):
+        captured = {}
+        class FakeClient:
+            def __init__(self, host=None, timeout=None, **kwargs):
+                captured["host"] = host
+                captured["headers"] = kwargs.get("headers")
+
+            def chat(self, model, messages, **kwargs):
+                return SimpleNamespace(message=SimpleNamespace(content="ok"))
+
+            def close(self):
+                pass
+
+        with patch.object(main, "OLLAMA_HOST", "http://127.0.0.1:11434"), \
+             patch.object(main, "OLLAMA_API_KEY", None), \
+             patch.object(main.ollama, "Client", FakeClient):
+            main.call_ollama([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(captured["host"], "http://127.0.0.1:11434")
+        self.assertIsNone(captured["headers"])
+
+    def test_call_ollama_cloud_mode_with_api_key(self):
+        captured = {}
+        class FakeClient:
+            def __init__(self, host=None, timeout=None, **kwargs):
+                captured["host"] = host
+                captured["headers"] = kwargs.get("headers")
+
+            def chat(self, model, messages, **kwargs):
+                return SimpleNamespace(message=SimpleNamespace(content="ok"))
+
+            def close(self):
+                pass
+
+        with patch.object(main, "OLLAMA_HOST", "https://ollama.com"), \
+             patch.object(main, "OLLAMA_API_KEY", "test-cloud-key-12345"), \
+             patch.object(main.ollama, "Client", FakeClient):
+            main.call_ollama([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(captured["host"], "https://ollama.com")
+        self.assertEqual(captured["headers"], {"Authorization": "Bearer test-cloud-key-12345"})
+
+    def test_api_key_masked_in_error_logs(self):
+        client = TestClient(main.app)
+        secret = "secret-token-xyz-987"
+        err_msg = f"Failed request with Bearer {secret} key={secret}"
+        with patch.object(main, "OLLAMA_API_KEY", secret), \
+             self.assertLogs(main.logger, level="ERROR") as cm:
+            with patch.object(main, "call_ollama", side_effect=main.ollama.RequestError(err_msg)):
+                response = client.post("/api/chat", json={
+                    "question": "test question",
+                    "household": "family_with_children",
+                    "has_air_purifier": False,
+                    "cooking_fuel": "lpg",
+                })
+            self.assertEqual(response.status_code, 503)
+            logged_text = " ".join(cm.output)
+            self.assertNotIn(secret, logged_text)
+            self.assertIn("Bearer ***", logged_text)
+            self.assertIn("key=***", logged_text)
 
     def test_open_meteo_timeout_is_504(self):
         fake = FakeAsyncClient(error=httpx.ReadTimeout("timeout"))
