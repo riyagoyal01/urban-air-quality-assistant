@@ -696,8 +696,9 @@
 }
 
 .chat-message p {
-  margin: 0;
+  margin: 0 0 8px;
   font-size: 13px;
+  line-height: 1.5;
   white-space: pre-wrap;
 }
 
@@ -705,33 +706,99 @@
   margin-bottom: 0;
 }
 
-.chat-message h1,
-.chat-message h2,
-.chat-message h3,
+.chat-message h1 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 12px 0 6px;
+  color: var(--color-text);
+}
+
+.chat-message h2 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 10px 0 5px;
+  color: var(--color-text);
+}
+
+.chat-message h3 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 8px 0 4px;
+  color: var(--color-text);
+}
+
 .chat-message h4,
 .chat-message h5,
 .chat-message h6 {
-  margin: 10px 0 5px;
-  font-size: 15px;
+  font-size: 13px;
+  font-weight: 650;
+  margin: 6px 0 3px;
+  color: var(--color-text);
 }
 
 .chat-message ul,
 .chat-message ol {
-  margin: 5px 0;
+  margin: 6px 0 8px;
   padding-left: 22px;
   font-size: 13px;
+  line-height: 1.5;
+}
+
+.chat-message li {
+  margin-bottom: 3px;
+}
+
+.chat-message li:last-child {
+  margin-bottom: 0;
+}
+
+.chat-table-wrapper {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 8px 0;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  -webkit-overflow-scrolling: touch;
 }
 
 .chat-message table {
+  width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
+  min-width: 320px;
 }
 
-.chat-message th,
-.chat-message td {
-  border: 1px solid var(--color-border);
-  padding: 5px 7px;
+.chat-message th {
+  background: var(--color-surface-soft);
+  font-weight: 650;
+  color: var(--color-text);
+  border-bottom: 2px solid var(--color-border);
+  padding: 6px 10px;
   text-align: left;
+}
+
+.chat-message td {
+  border-top: 1px solid var(--color-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.chat-message tr:nth-child(even) td {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.chat-message blockquote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--color-forest);
+  background: var(--color-surface-soft);
+  color: var(--color-muted);
+  border-radius: 0 4px 4px 0;
+  font-size: 13px;
+}
+
+.chat-message blockquote p {
+  margin: 0;
 }
 
 .chat-message code {
@@ -740,6 +807,24 @@
   background: #edf1eb;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 0.9em;
+}
+
+.chat-code-block {
+  margin: 8px 0;
+  padding: 8px 12px;
+  background: #23272e;
+  color: #abb2bf;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chat-code-block code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
 }
 
 .chat-panel > .notice {

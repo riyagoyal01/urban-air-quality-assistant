@@ -84,7 +84,7 @@ export function AssistantMarkdown({ content }: { content: string }) {
   const lines = content
     .replace(/\\([\\`*_{}[\]()#+.!|>~-])/g, "$1")
     .split(/\r?\n/);
-  const blocks = [];
+  const blocks: React.ReactNode[] = [];
   let index = 0;
 
   const cells = (line: string) =>
@@ -95,6 +95,8 @@ export function AssistantMarkdown({ content }: { content: string }) {
     /^#{1,6}\s/.test(line) ||
     /^\s*([-*+]|\d+[.)])\s+/.test(line) ||
     /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line) ||
+    /^\s*>\s?/.test(line) ||
+    /^\s*```/.test(line) ||
     (line.includes("|") && index + 1 < lines.length && isTableDivider(lines[index + 1]));
 
   while (index < lines.length) {
@@ -104,31 +106,71 @@ export function AssistantMarkdown({ content }: { content: string }) {
       continue;
     }
 
+    // Fenced code block
+    const codeFence = /^```(\w*)\s*$/.exec(line);
+    if (codeFence) {
+      index += 1;
+      const codeLines: string[] = [];
+      while (index < lines.length && !/^```\s*$/.test(lines[index].trim())) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) {
+        index += 1;
+      }
+      blocks.push(
+        <pre key={`code-${index}`} className="chat-code-block">
+          <code>{codeLines.join("\n")}</code>
+        </pre>
+      );
+      continue;
+    }
+
+    // Heading
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {
       const Tag = `h${heading[1].length}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
-      blocks.push(<Tag key={index}>{renderInlineMarkdown(heading[2])}</Tag>);
+      blocks.push(<Tag key={`h-${index}`}>{renderInlineMarkdown(heading[2])}</Tag>);
       index += 1;
       continue;
     }
 
+    // Horizontal rule
     if (/^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
-      blocks.push(<hr key={index} />);
+      blocks.push(<hr key={`hr-${index}`} />);
       index += 1;
       continue;
     }
 
+    // Blockquote
+    if (/^>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (index < lines.length && /^>\s?/.test(lines[index].trim())) {
+        quoteLines.push(lines[index].trim().replace(/^>\s?/, ""));
+        index += 1;
+      }
+      blocks.push(
+        <blockquote key={`quote-${index}`}>
+          {quoteLines.map((qLine, qIdx) => (
+            <p key={qIdx}>{renderInlineMarkdown(qLine)}</p>
+          ))}
+        </blockquote>
+      );
+      continue;
+    }
+
+    // Table
     if (line.includes("|") && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
       const headers = cells(line);
       index += 2;
-      const rows = [];
+      const rows: string[][] = [];
       while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
         rows.push(cells(lines[index]));
         index += 1;
       }
       blocks.push(
-        <div key={`table-${index}`} style={{ overflowX: "auto" }}>
-          <table>
+        <div key={`table-${index}`} className="chat-table-wrapper">
+          <table className="chat-table">
             <thead>
               <tr>{headers.map((header, cellIndex) => (
                 <th key={cellIndex}>{renderInlineMarkdown(header)}</th>
@@ -149,23 +191,67 @@ export function AssistantMarkdown({ content }: { content: string }) {
       continue;
     }
 
-    const listItem = /^\s*([-*+]|\d+[.)])\s+(.+)$/.exec(lines[index]);
-    if (listItem) {
-      const ordered = /^\d/.test(listItem[1]);
-      const items = [];
+    // List item (ordered or unordered with loose list item support)
+    const listItemMatch = /^\s*([-*+]|(\d+)[.)])\s+(.+)$/.exec(lines[index]);
+    if (listItemMatch) {
+      const ordered = Boolean(listItemMatch[2]);
+      const startNum = ordered ? parseInt(listItemMatch[2], 10) : 1;
+      const items: { text: string; num?: number }[] = [];
+
       while (index < lines.length) {
-        const current = /^\s*([-*+]|\d+[.)])\s+(.+)$/.exec(lines[index]);
-        if (!current || /^\d/.test(current[1]) !== ordered) break;
-        items.push(renderInlineMarkdown(current[2]));
+        // Handle empty line between loose list items
+        if (!lines[index].trim()) {
+          let nextIdx = index + 1;
+          while (nextIdx < lines.length && !lines[nextIdx].trim()) {
+            nextIdx++;
+          }
+          if (nextIdx < lines.length) {
+            const nextMatch = /^\s*([-*+]|(\d+)[.)])\s+(.+)$/.exec(lines[nextIdx]);
+            if (nextMatch && Boolean(nextMatch[2]) === ordered) {
+              index = nextIdx;
+              continue;
+            }
+          }
+          break;
+        }
+
+        const current = /^\s*([-*+]|(\d+)[.)])\s+(.+)$/.exec(lines[index]);
+        if (!current || Boolean(current[2]) !== ordered) {
+          // Multiline continuation of previous item
+          if (items.length > 0 && !isBlockStart(lines[index].trim())) {
+            items[items.length - 1].text += " " + lines[index].trim();
+            index += 1;
+            continue;
+          }
+          break;
+        }
+
+        const num = current[2] ? parseInt(current[2], 10) : undefined;
+        items.push({ text: current[3], num });
         index += 1;
       }
-      const List = ordered ? "ol" : "ul";
-      blocks.push(<List key={`list-${index}`}>{items.map((item, itemIndex) => (
-        <li key={itemIndex}>{item}</li>
-      ))}</List>);
+
+      if (ordered) {
+        blocks.push(
+          <ol key={`list-${index}`} start={startNum}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex} value={item.num}>{renderInlineMarkdown(item.text)}</li>
+            ))}
+          </ol>
+        );
+      } else {
+        blocks.push(
+          <ul key={`list-${index}`}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{renderInlineMarkdown(item.text)}</li>
+            ))}
+          </ul>
+        );
+      }
       continue;
     }
 
+    // Paragraph
     const paragraph = [lines[index].trim()];
     index += 1;
     while (index < lines.length && lines[index].trim() && !isBlockStart(lines[index].trim())) {
