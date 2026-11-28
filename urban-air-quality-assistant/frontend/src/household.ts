@@ -1,3 +1,7 @@
+export function priorityToClass(priority: string): string {
+  return priority.toLowerCase().replace(/\s+/g, "-");
+}
+
 export type RequestSequence = {
   begin: () => number;
   isCurrent: (sequence: number) => boolean;
@@ -49,6 +53,13 @@ export function buildChatPayload(
   data: {
     current: Record<string, number | null>;
     current_units?: Record<string, string>;
+    hourly?: {
+      pm2_5?: (number | null)[];
+      time?: string[];
+    };
+    location?: {
+      timezone?: string | null;
+    };
   },
   hasPurifier: "yes" | "no",
   cookingFuel: string,
@@ -62,14 +73,21 @@ export function buildChatPayload(
     pm10: data.current.pm10 ?? null,
     ozone: data.current.ozone ?? null,
     nitrogen_dioxide: data.current.nitrogen_dioxide ?? null,
+    sulphur_dioxide: data.current.sulphur_dioxide ?? null,
+    carbon_monoxide: data.current.carbon_monoxide ?? null,
     pm2_5_unit: data.current_units?.pm2_5 ?? null,
     pm10_unit: data.current_units?.pm10 ?? null,
     ozone_unit: data.current_units?.ozone ?? null,
     nitrogen_dioxide_unit: data.current_units?.nitrogen_dioxide ?? null,
+    sulphur_dioxide_unit: data.current_units?.sulphur_dioxide ?? null,
+    carbon_monoxide_unit: data.current_units?.carbon_monoxide ?? null,
     household,
     has_air_purifier: hasPurifier === "yes",
     cooking_fuel: cookingFuel,
     recommendations,
+    hourly_pm2_5: Array.isArray(data.hourly?.pm2_5) ? data.hourly.pm2_5 : null,
+    hourly_time: Array.isArray(data.hourly?.time) ? data.hourly.time : null,
+    timezone: data.location?.timezone ?? null,
     history: history.reduce<Array<{ role: "user" | "assistant"; content: string }>>(
       (valid, item) => {
         if ((item.role === "user" || item.role === "assistant") &&

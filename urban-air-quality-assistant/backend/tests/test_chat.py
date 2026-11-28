@@ -29,10 +29,14 @@ class ChatEndpointTests(unittest.TestCase):
                     "pm10": 69.4,
                     "ozone": 21.3,
                     "nitrogen_dioxide": 14.2,
+                    "sulphur_dioxide": 5.1,
+                    "carbon_monoxide": 210.0,
                     "pm2_5_unit": "µg/m³",
                     "pm10_unit": "µg/m³",
                     "ozone_unit": "µg/m³",
                     "nitrogen_dioxide_unit": "µg/m³",
+                    "sulphur_dioxide_unit": "µg/m³",
+                    "carbon_monoxide_unit": "µg/m³",
                     "household": "family_with_children",
                     "has_air_purifier": False,
                     "cooking_fuel": "wood",
@@ -55,6 +59,10 @@ class ChatEndpointTests(unittest.TestCase):
         self.assertIn("PM10: 69.4", user_prompt)
         self.assertIn("Ozone: 21.3", user_prompt)
         self.assertIn("Nitrogen dioxide: 14.2", user_prompt)
+        self.assertIn("Sulphur dioxide: 5.1", user_prompt)
+        self.assertIn("Sulphur dioxide: 5.1 µg/m³", user_prompt)
+        self.assertIn("Carbon monoxide: 210.0", user_prompt)
+        self.assertIn("Carbon monoxide: 210.0 µg/m³", user_prompt)
         self.assertIn("family_with_children", user_prompt)
         self.assertIn("Air purifier available: No", user_prompt)
         self.assertIn("Cooking fuel: wood", user_prompt)
@@ -86,6 +94,8 @@ class ChatEndpointTests(unittest.TestCase):
         user_prompt = ollama_call.call_args.args[0][1]["content"]
         self.assertIn("PM2.5: not provided", user_prompt)
         self.assertIn("PM10: not provided", user_prompt)
+        self.assertIn("Sulphur dioxide: not provided", user_prompt)
+        self.assertIn("Carbon monoxide: not provided", user_prompt)
 
     def test_missing_units_are_not_replaced_by_hardcoded_units(self):
         client = TestClient(main.app)
@@ -366,6 +376,132 @@ class ChatEndpointTests(unittest.TestCase):
         answer = response.json()["answer"]
         self.assertIn("Move children's outdoor play and exercise indoors.", answer)
         self.assertNotIn("move children outdoors", answer.lower())
+
+
+    def test_timing_question_bypasses_action_plan_and_identifies_best_window(self):
+        client = TestClient(main.app)
+        hourly_time = [f"2026-11-28T{h:02d}:00" for h in range(24)]
+        hourly_pm2_5 = [50.0] * 24
+        hourly_pm2_5[14] = 12.0
+        hourly_pm2_5[15] = 10.0
+        hourly_pm2_5[16] = 11.0
+
+        ollama_response = SimpleNamespace(
+            message=SimpleNamespace(
+                content="The best time to take your kids to the park is between 14:00 and 16:00 (Europe/London), when PM2.5 drops to around 10.0 to 12.0 ?g/m?."
+            )
+        )
+
+        with patch.object(main, "call_ollama", return_value=ollama_response) as ollama_call:
+            response = client.post("/api/chat", json={
+                "question": "What should best time to go out with kids?",
+                "pm2_5": 45.0,
+                "pm2_5_unit": "?g/m?",
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "lpg",
+                "hourly_pm2_5": hourly_pm2_5,
+                "hourly_time": hourly_time,
+                "timezone": "Europe/London",
+                "recommendations": [{"action": "Stay inside", "priority": "High"}],
+            })
+
+        self.assertEqual(response.status_code, 200)
+        answer = response.json()["answer"]
+        self.assertIn("14:00 and 16:00", answer)
+        self.assertIn("Europe/London", answer)
+        ollama_call.assert_called_once()
+        user_prompt = ollama_call.call_args.args[0][1]["content"]
+        self.assertIn("14:00 to 16:00 (Europe/London)", user_prompt)
+        self.assertIn("10.0 to 12.0 ?g/m?", user_prompt)
+        self.assertIn("45.0 ?g/m?", user_prompt)
+
+    def test_timing_question_missing_or_mismatched_forecast_returns_clear_message(self):
+        client = TestClient(main.app)
+        with patch.object(main, "call_ollama") as ollama_call:
+            # Missing data
+            resp1 = client.post("/api/chat", json={
+                "question": "When is the best time to go outside?",
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "lpg",
+                "hourly_pm2_5": None,
+                "hourly_time": None,
+            })
+            self.assertEqual(resp1.status_code, 200)
+            self.assertIn("Modelled hourly PM2.5 forecast data is not available", resp1.json()["answer"])
+
+            # Mismatched lengths
+            resp2 = client.post("/api/chat", json={
+                "question": "When is the best time to play outside?",
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "lpg",
+                "hourly_pm2_5": [20.0, 22.0],
+                "hourly_time": ["2026-11-28T10:00"],
+            })
+            self.assertEqual(resp2.status_code, 200)
+            self.assertIn("Modelled hourly PM2.5 forecast data is not available", resp2.json()["answer"])
+            ollama_call.assert_not_called()
+
+    def test_air_purifier_guidance_in_context_when_available_and_unavailable(self):
+        client = TestClient(main.app)
+        ollama_response = SimpleNamespace(message=SimpleNamespace(content="HEPA air purifiers filter particles."))
+
+        # Case 1: Household does not have an air purifier
+        with patch.object(main, "call_ollama", return_value=ollama_response) as ollama_call:
+            response = client.post("/api/chat", json={
+                "question": "Should my family use an air purifier?",
+                "pm2_5": 40.0,
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "lpg",
+            })
+            self.assertEqual(response.status_code, 200)
+            user_prompt = ollama_call.call_args.args[0][1]["content"]
+            system_prompt = ollama_call.call_args.args[0][0]["content"]
+            self.assertIn("Household does not have an air purifier", user_prompt)
+            self.assertIn("indoor air quality has not been measured", user_prompt)
+            self.assertIn("Never present general advice as a medical diagnosis", system_prompt)
+
+        # Case 2: Household has an air purifier
+        with patch.object(main, "call_ollama", return_value=ollama_response) as ollama_call:
+            response = client.post("/api/chat", json={
+                "question": "How should I run our air purifier?",
+                "pm2_5": 40.0,
+                "household": "family_with_children",
+                "has_air_purifier": True,
+                "cooking_fuel": "lpg",
+            })
+            self.assertEqual(response.status_code, 200)
+            user_prompt = ollama_call.call_args.args[0][1]["content"]
+            self.assertIn("Household has an air purifier", user_prompt)
+            self.assertIn("replacing HEPA filters per schedule", user_prompt)
+
+
+    def test_purifier_sizing_and_outdoor_safety_prompt_refinements(self):
+        client = TestClient(main.app)
+        ollama_response = SimpleNamespace(message=SimpleNamespace(content="Test answer"))
+        with patch.object(main, "call_ollama", return_value=ollama_response) as ollama_call:
+            response = client.post("/api/chat", json={
+                "question": "Which air purifier should I buy?",
+                "pm2_5": 25.0,
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "electricity",
+            })
+            self.assertEqual(response.status_code, 200)
+            system_prompt = ollama_call.call_args.args[0][0]["content"]
+            # Sizing guidance with units and assumptions, not universal 5 ACH
+            self.assertIn("CADR (Clean Air Delivery Rate) and Air Changes per Hour (ACH) as sizing guidance", system_prompt)
+            self.assertIn("not a universal fixed requirement", system_prompt)
+            # No fixed 100g carbon recommendation
+            self.assertIn("never specify an arbitrary fixed carbon weight", system_prompt)
+            self.assertIn("no universal consumer rating standard", system_prompt)
+            # Timing safety distinction
+            self.assertIn("distinguish the lowest-pollution forecast window from a declaration that outdoor play is safe", system_prompt)
+            # Missing forecast windows rule
+            self.assertIn("When hourly forecast data is missing or unavailable, do not blindly recommend closing windows", system_prompt)
 
 
 if __name__ == "__main__":

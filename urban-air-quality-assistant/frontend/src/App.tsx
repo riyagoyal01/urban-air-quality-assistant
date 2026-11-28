@@ -4,6 +4,7 @@ import {
   buildChatPayload,
   buildIndoorAdvicePayload,
   createRequestSequence,
+  priorityToClass,
 } from "./household";
 
 const API = (import.meta.env.VITE_API_BASE_URL as string | undefined)
@@ -216,6 +217,7 @@ function App() {
   const chatRequestSequence = useRef(createRequestSequence());
   const chatRequestAbort = useRef<AbortController | null>(null);
   const activeLocation = useRef<{ latitude: number; longitude: number } | null>(null);
+  const chatMessagesRef = useRef<HTMLDivElement | null>(null);
 
   async function searchCity() {
     setError("");
@@ -454,6 +456,16 @@ function App() {
       controller.abort();
     };
   }, [data, hasPurifier, cookingFuel]);
+
+  useEffect(() => {
+    const container = chatMessagesRef.current;
+    if (!container) return;
+    // Check if user is scrolled near the bottom (within 80px of bottom before updating)
+    const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+    if (isNearBottom) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [chatMessages, chatLoading]);
 
   async function sendChatMessage() {
     const question = chatInput.trim();
@@ -777,25 +789,28 @@ function App() {
               </div>
               {recommendations.length > 0 ? (
                 <div className="recommendation-list">
-                  {recommendations.map((item, index) => (
-                    <article
-                      className={`recommendation-card recommendation-card--${item.priority.toLowerCase()}`}
-                      key={index}
-                    >
-                      <div className="recommendation-card-heading">
-                        <span className="recommendation-category">{item.category}</span>
-                        <span className={`priority-badge priority-badge--${item.priority.toLowerCase()}`}>
-                          <span className="priority-dot" aria-hidden="true" />
-                          {item.priority}
-                        </span>
-                      </div>
+                  {recommendations.map((item, index) => {
+                    const priorityClass = priorityToClass(item.priority);
+                    return (
+                      <article
+                        className={`recommendation-card recommendation-card--${priorityClass}`}
+                        key={index}
+                      >
+                        <div className="recommendation-card-heading">
+                          <span className="recommendation-category">{item.category}</span>
+                          <span className={`priority-badge priority-badge--${priorityClass}`}>
+                            <span className="priority-dot" aria-hidden="true" />
+                            {item.priority}
+                          </span>
+                        </div>
                       <h3>{item.action}</h3>
                       <p>{item.reason}</p>
                       <p className="alternative">
                         <strong>Try instead:</strong> {item.alternative}
                       </p>
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="empty-state">No outdoor recommendations are available for these readings.</p>
@@ -881,7 +896,7 @@ function App() {
               </span>
             </div>
 
-            <div className="chat-messages" aria-live="polite">
+            <div className="chat-messages" aria-live="polite" ref={chatMessagesRef}>
               {chatMessages.map((message, index) => (
                 <article className={`chat-message chat-message--${message.role}`} key={index}>
                   <strong className="chat-author">

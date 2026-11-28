@@ -482,6 +482,10 @@
   border-left-color: #6d9477;
 }
 
+.recommendation-card--not-assessed {
+  border-left-color: #8fa093;
+}
+
 .recommendation-card-heading {
   align-items: flex-start;
   margin-bottom: 9px;
@@ -524,6 +528,11 @@
 .priority-badge--low {
   background: var(--color-sage);
   color: var(--color-forest-dark);
+}
+
+.priority-badge--not-assessed {
+  background: #edf2eb;
+  color: var(--color-muted);
 }
 
 .recommendation-card h3,

@@ -7,6 +7,7 @@ import {
   buildIndoorAdvicePayload,
   createRequestSequence,
   isLocationRequestCurrent,
+  priorityToClass,
 } from "../src/household.ts";
 
 test("purifier and cooking fuel refresh payloads use the latest selections", () => {
@@ -86,7 +87,7 @@ test("chat payload includes the latest preference values and recommendation obje
 test("partial readings and missing units remain null", () => {
   const payload = buildChatPayload(
     "What is available?",
-    { current: { pm2_5: null, pm10: null, ozone: 30, nitrogen_dioxide: null } },
+    { current: { pm2_5: null, pm10: null, ozone: 30, nitrogen_dioxide: null, sulphur_dioxide: null, carbon_monoxide: null } },
     "no",
     "lpg",
     "family_with_children",
@@ -98,6 +99,10 @@ test("partial readings and missing units remain null", () => {
   assert.equal(payload.ozone, 30);
   assert.equal(payload.ozone_unit, null);
   assert.equal(payload.nitrogen_dioxide, null);
+  assert.equal(payload.sulphur_dioxide, null);
+  assert.equal(payload.carbon_monoxide, null);
+  assert.equal(payload.sulphur_dioxide_unit, null);
+  assert.equal(payload.carbon_monoxide_unit, null);
 });
 
 test("chat history is bounded, chronological, and excludes invalid entries", () => {
@@ -155,4 +160,69 @@ test("city search is sequenced and validated before results are shown", async ()
   assert.match(appSource, /searchRequestSequence\.current\.isCurrent/);
   assert.match(appSource, /searchRequestAbort\.current\?\.abort/);
   assert.match(appSource, /Location search returned invalid data/);
+});
+
+test("priorityToClass normalizes priority strings into valid CSS class slugs", () => {
+  assert.equal(priorityToClass("High"), "high");
+  assert.equal(priorityToClass("Not assessed"), "not-assessed");
+  assert.equal(priorityToClass("Moderate"), "moderate");
+  assert.equal(priorityToClass("Low"), "low");
+});
+
+test("chat auto-scroll hook is configured with threshold guard on chatMessagesRef", async () => {
+  const appSource = await readFile(
+    new URL("../src/App.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(appSource, /chatMessagesRef/);
+  assert.match(appSource, /isNearBottom/);
+  assert.match(appSource, /container\.scrollTop = container\.scrollHeight/);
+  assert.match(appSource, /priorityToClass\(item\.priority\)/);
+});
+
+test("buildChatPayload includes hourly forecast and location timezone when available", () => {
+  const payload = buildChatPayload(
+    "When is the best time?",
+    {
+      current: { pm2_5: 35, pm10: 40, ozone: 20, nitrogen_dioxide: 10, sulphur_dioxide: 5, carbon_monoxide: 200 },
+      hourly: {
+        pm2_5: [30, 25, 20, 15],
+        time: ["2026-11-28T10:00", "2026-11-28T11:00", "2026-11-28T12:00", "2026-11-28T13:00"],
+      },
+      location: {
+        timezone: "Asia/Kolkata",
+      },
+    },
+    "yes",
+    "electricity",
+    "family_with_children",
+    [],
+  );
+
+  assert.deepEqual(payload.hourly_pm2_5, [30, 25, 20, 15]);
+  assert.deepEqual(payload.hourly_time, [
+    "2026-11-28T10:00",
+    "2026-11-28T11:00",
+    "2026-11-28T12:00",
+    "2026-11-28T13:00",
+  ]);
+  assert.equal(payload.timezone, "Asia/Kolkata");
+});
+
+test("buildChatPayload handles missing hourly forecast and timezone as null", () => {
+  const payload = buildChatPayload(
+    "When is the best time?",
+    {
+      current: { pm2_5: 35, pm10: 40, ozone: 20, nitrogen_dioxide: 10 },
+    },
+    "no",
+    "lpg",
+    "family_with_children",
+    [],
+  );
+
+  assert.equal(payload.hourly_pm2_5, null);
+  assert.equal(payload.hourly_time, null);
+  assert.equal(payload.timezone, null);
 });

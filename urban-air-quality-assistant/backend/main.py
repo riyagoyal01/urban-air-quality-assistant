@@ -448,14 +448,21 @@ class ChatRequest(BaseModel):
     pm10: float | None = None
     ozone: float | None = None
     nitrogen_dioxide: float | None = None
+    sulphur_dioxide: float | None = None
+    carbon_monoxide: float | None = None
     pm2_5_unit: str | None = Field(default=None, max_length=100)
     pm10_unit: str | None = Field(default=None, max_length=100)
     ozone_unit: str | None = Field(default=None, max_length=100)
     nitrogen_dioxide_unit: str | None = Field(default=None, max_length=100)
+    sulphur_dioxide_unit: str | None = Field(default=None, max_length=100)
+    carbon_monoxide_unit: str | None = Field(default=None, max_length=100)
     household: str = Field(max_length=100)
     has_air_purifier: bool
     cooking_fuel: str = Field(max_length=100)
     recommendations: list[dict] | None = Field(default=None, max_length=100)
+    hourly_pm2_5: list[float | None] | None = Field(default=None, max_length=120)
+    hourly_time: list[str] | None = Field(default=None, max_length=120)
+    timezone: str | None = Field(default=None, max_length=100)
     history: list[ChatHistoryItem] = Field(default_factory=list, max_length=20)
 
 
@@ -484,17 +491,185 @@ def format_authoritative_recommendations(recommendations: list[dict] | None) -> 
     return "\n".join(formatted)
 
 
-def action_plan_question(question: str) -> bool:
+def timing_question(question: str) -> bool:
     lowered = question.lower()
     return any(phrase in lowered for phrase in (
-        "what should",
-        "what can",
-        "what do",
+        "best time",
+        "good time",
+        "what time",
+        "when should",
+        "when can",
+        "when is it safe",
+        "when to go",
+        "when to play",
+        "time to go",
+        "time to play",
+        "timing",
+    ))
+
+
+def calculate_best_outdoor_window(
+    hourly_pm2_5: list[float | None] | None,
+    hourly_time: list[str] | None,
+    current_pm2_5: float | None,
+    pm2_5_unit: str | None,
+    timezone: str | None,
+) -> dict:
+    unit = pm2_5_unit or "?g/m?"
+    tz_label = f" ({timezone})" if timezone else ""
+
+    if (
+        not hourly_pm2_5
+        or not hourly_time
+        or len(hourly_pm2_5) != len(hourly_time)
+    ):
+        return {
+            "status": "error",
+            "message": (
+                "Modelled hourly PM2.5 forecast data is not available, so I cannot "
+                "reliably identify the best time window to go outside. Current "
+                "readings should not be assumed to stay constant."
+            ),
+        }
+
+    # Pair up valid entries
+    valid_points = []
+    for t_str, val in zip(hourly_time, hourly_pm2_5):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and isinstance(t_str, str):
+            try:
+                # Expect ISO-like string e.g. "2026-11-28T14:00"
+                hour_part = t_str[11:16] if len(t_str) >= 16 else t_str
+                hour_num = int(t_str[11:13]) if len(t_str) >= 13 and t_str[11:13].isdigit() else -1
+                valid_points.append({
+                    "time_str": t_str,
+                    "hour_part": hour_part,
+                    "hour_num": hour_num,
+                    "val": float(val),
+                })
+            except Exception:
+                continue
+
+    if len(valid_points) < 3:
+        return {
+            "status": "error",
+            "message": (
+                "Modelled hourly PM2.5 forecast data has insufficient valid readings, "
+                "so I cannot reliably identify an outdoor activity window. Please check "
+                "updated forecasts later."
+            ),
+        }
+
+    # Evaluate 3-hour rolling windows over upcoming forecast (up to next 24 hours)
+    search_points = valid_points[:24] if len(valid_points) >= 24 else valid_points
+    if len(search_points) < 3:
+        search_points = valid_points
+
+    windows = []
+    for i in range(len(search_points) - 2):
+        chunk = search_points[i:i+3]
+        avg = sum(p["val"] for p in chunk) / 3.0
+        start_hour = chunk[0]["hour_num"]
+        end_hour = chunk[-1]["hour_num"]
+        # Prefer daylight hours (approx 07:00 to 19:00) for outdoor kids play
+        is_daylight = (7 <= start_hour <= 18) and (8 <= end_hour <= 19)
+        windows.append({
+            "chunk": chunk,
+            "avg": avg,
+            "min_val": min(p["val"] for p in chunk),
+            "max_val": max(p["val"] for p in chunk),
+            "start_time": chunk[0]["hour_part"],
+            "end_time": chunk[-1]["hour_part"],
+            "is_daylight": is_daylight,
+        })
+
+    if not windows:
+        return {
+            "status": "error",
+            "message": (
+                "Could not calculate an upcoming outdoor window from the forecast. "
+                "Please check back when updated hourly data is loaded."
+            ),
+        }
+
+    # Sort windows: prioritize daylight if any exist, then lowest average PM2.5
+    daylight_windows = [w for w in windows if w["is_daylight"]]
+    candidate_windows = daylight_windows if daylight_windows else windows
+    best_window = min(candidate_windows, key=lambda w: w["avg"])
+
+    start_str = best_window["start_time"]
+    end_str = best_window["end_time"]
+    min_f = round(best_window["min_val"], 1)
+    max_f = round(best_window["max_val"], 1)
+    avg_f = round(best_window["avg"], 1)
+
+    current_note = (
+        f"Current modelled PM2.5 is {round(current_pm2_5, 1)} {unit}."
+        if current_pm2_5 is not None
+        else "Current PM2.5 reading was not provided."
+    )
+
+    daylight_note = " (during daylight hours)" if best_window["is_daylight"] else ""
+
+    summary = (
+        f"Calculated best outdoor window: {start_str} to {end_str}{tz_label}{daylight_note}.\n"
+        f"Forecast PM2.5 in window: {min_f} to {max_f} {unit} (average ~{avg_f} {unit}).\n"
+        f"Comparison: {current_note}"
+    )
+
+    return {
+        "status": "ok",
+        "start_time": start_str,
+        "end_time": end_str,
+        "timezone": timezone,
+        "tz_label": tz_label,
+        "min_val": min_f,
+        "max_val": max_f,
+        "avg_val": avg_f,
+        "unit": unit,
+        "current_note": current_note,
+        "is_daylight": best_window["is_daylight"],
+        "summary": summary,
+    }
+
+
+def evaluate_best_outdoor_window(
+    hourly_pm2_5: list[float | None] | None,
+    hourly_time: list[str] | None,
+    current_pm2_5: float | None,
+    pm2_5_unit: str | None,
+    timezone: str | None,
+) -> str:
+    res = calculate_best_outdoor_window(hourly_pm2_5, hourly_time, current_pm2_5, pm2_5_unit, timezone)
+    if res.get("status") != "ok":
+        return res.get("message", "")
+    return (
+        f"If you are planning to take your kids out to the park, the best upcoming daylight window is "
+        f"approximately **{res['start_time']} to {res['end_time']}**{res['tz_label']}.\n\n"
+        f"- **Forecast PM2.5 in this window**: {res['min_val']} to {res['max_val']} {res['unit']} (averaging ~{res['avg_val']} {res['unit']})\n"
+        f"- **Comparison**: {res['current_note']}\n\n"
+        f"**Why this timing helps**: According to the hourly forecast, fine particle concentrations are at their "
+        f"lowest during these hours, which reduces inhalation exposure during active play. Keep in mind that "
+        f"this represents a relative minimum in particle concentration and does not declare outdoor play safe, "
+        f"especially if background pollution remains elevated. Always respect high-priority safety recommendations before heading out!"
+    )
+
+
+def action_plan_question(question: str) -> bool:
+    lowered = question.lower()
+    # Do not treat indoor air improvement or general questions as the outdoor action plan
+    if any(phrase in lowered for phrase in ("indoor", "purifier", "cooking", "cleaner air")):
+        return False
+    return any(phrase in lowered for phrase in (
         "action plan",
+        "what should my family do today",
+        "what should we do today",
+        "what should I do today",
+        "what can we do today",
+        "what can my family do today",
         "do today",
-        "play outside",
         "outdoor activity",
         "outdoor activities",
+        "play outside",
     ))
 
 
@@ -510,15 +685,23 @@ def window_advice_question(question: str) -> bool:
 
 
 def call_ollama(messages: list[dict]) -> object:
+    import inspect
     client = ollama.Client(
         host=OLLAMA_HOST,
         timeout=OLLAMA_TIMEOUT_SECONDS,
     )
     try:
-        return client.chat(
-            model=OLLAMA_MODEL,
-            messages=messages,
-        )
+        chat_kwargs = {
+            "model": OLLAMA_MODEL,
+            "messages": messages,
+        }
+        sig = inspect.signature(client.chat)
+        if "options" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            chat_kwargs["options"] = {
+                "temperature": 0.6,
+                "num_predict": 2048,
+            }
+        return client.chat(**chat_kwargs)
     finally:
         client.close()
 
@@ -587,6 +770,19 @@ def chat(request: ChatRequest):
             )
         }
 
+    timing_info = None
+    if timing_question(request.question):
+        timing_info = calculate_best_outdoor_window(
+            request.hourly_pm2_5,
+            request.hourly_time,
+            request.pm2_5,
+            request.pm2_5_unit,
+            request.timezone,
+        )
+        # If forecast data is missing or invalid, return the clear deterministic message directly
+        if timing_info.get("status") != "ok":
+            return {"answer": timing_info["message"]}
+
     if action_plan_question(request.question):
         formatted = format_authoritative_recommendations(recommendations_input)
         if formatted:
@@ -604,27 +800,45 @@ def chat(request: ChatRequest):
         }
 
     system_prompt = (
-        "Answer concisely and factually using supplied dashboard readings and "
-        "actual household preferences. For simple factual questions, answer "
-        "in 1-3 sentences; for action plans, use a short prioritized bullet "
-        "list. Do not repeat disclaimers or list readings unless relevant. "
-        "The supplied outdoor values are modelled outdoor readings, not "
-        "indoor measurements. Never infer or estimate indoor pollutant "
-        "concentrations from outdoor readings, and do not claim indoor air is "
-        "clean or polluted without indoor measurements. Use the existing "
-        "backend recommendations as the authoritative action plan: do not "
-        "invent actions, alter them, or add, rename, or reinterpret their "
-        "priority labels. If recommendations are not provided, do not invent "
-        "a recommendation list. Never invent AQI categories, health "
-        "classifications, thresholds, or priorities from pollutant "
-        "concentrations. Do not recommend opening windows while outdoor "
-        "pollution is elevated unless a supplied recommendation explicitly "
-        "supports it for the current conditions. Cooking can generate "
-        "particles with any fuel, including electricity. When a question "
-        "poses a hypothetical scenario, answer that scenario first; keep it "
-        "separate from the actual household preferences and mention actual "
-        "preferences only when relevant. If a needed value is marked not "
-        "provided, say so without guessing."
+        "You are a knowledgeable, friendly, and practical urban environmental advisor. "
+        "Understand the user's actual question and intent, and answer conversationally and naturally "
+        "using supplied dashboard readings and actual household preferences whenever relevant. "
+        "For simple factual questions, answer in 1-3 sentences; for action plans, use a short prioritized bullet list. "
+        "Draw upon general environmental, meteorological, and scientific knowledge when answering educational "
+        "or comparative questions. Give practical suggestions and explain why they help. "
+        "When advising on air purifiers (especially for bedrooms or homes in India), explain CADR (Clean Air Delivery Rate) "
+        "and Air Changes per Hour (ACH) as sizing guidance with explicit units (e.g. m?/h or CFM) and ceiling height assumptions "
+        "(typically 2.4?2.7 m); explain that recommended ACH varies by context (typically 2 to 5 ACH depending on room leakiness "
+        "and outdoor pollution levels) and is not a universal fixed requirement. Explain True HEPA (H13/H14) for trapping fine particulate matter (PM2.5), "
+        "and activated carbon filters for absorbing VOCs, odors, and cooking fumes. Clarify that activated carbon effectiveness and capacity "
+        "depend on filter design, carbon mass, and air contact time, and note that there is no universal consumer rating standard (unlike CADR for particles) "
+        "for gaseous pollutant removal?never specify an arbitrary fixed carbon weight (such as 100g). Prioritize True HEPA and activated carbon; "
+        "strongly caution against ozone-generating ionizers, UV-C with ozone risk, or uncertified claims. Do not invent specific brand models, "
+        "prices, or store availability, but provide clear, objective buying criteria. "
+        "When comparing cities (like Delhi and Mumbai), clearly distinguish long-term climatological and geographical patterns "
+        "(e.g., Delhi's landlocked winter temperature inversions and crop residue smoke vs. Mumbai's coastal sea breeze ventilation and humidity) "
+        "from real-time air quality. Clearly state that real-time comparative readings for other cities are not in the current dashboard. "
+        "Never invent numerical pollutant ranges for other cities or make personal relocation decisions for the user. "
+        "When outdoor timing calculation results are supplied in the context, explain the calculated window and reasons warmly and naturally, "
+        "faithfully keeping the exact calculated time range and numbers without altering them. Explicitly distinguish the lowest-pollution "
+        "forecast window from a declaration that outdoor play is safe: explain that the window only represents a relative minimum in particle concentration, "
+        "and when background pollution remains elevated, outdoor play may still carry health risks. Always preserve and respect high-priority "
+        "backend safety recommendations (such as moving play indoors when outdoor pollution is high), and do not override them. "
+        "If critical context is missing, ask a brief, helpful follow-up question. "
+        "Maintain these safety rules strictly: "
+        "The supplied outdoor values are modelled outdoor estimates for the selected location, not indoor measurements. "
+        "Never infer or estimate indoor pollutant concentrations from outdoor readings, and do not claim indoor air is "
+        "clean or polluted without indoor measurements. "
+        "Use the existing backend recommendations as the authoritative action plan: do not invent actions, alter them, "
+        "or add, rename, or reinterpret their priority labels. If recommendations are not provided, do not invent a recommendation list. "
+        "Clearly distinguish actual dashboard data for the selected location from general environmental knowledge. "
+        "Never present general advice as a medical diagnosis or claim that an air purifier or action is medically necessary. "
+        "Never invent AQI categories, health classifications, thresholds, or priorities from pollutant concentrations. "
+        "Do not recommend opening windows while outdoor pollution is elevated unless a supplied recommendation explicitly supports it for the current conditions. "
+        "When hourly forecast data is missing or unavailable, do not blindly recommend closing windows unless the authoritative backend recommendations for the current conditions explicitly specify it; refer to the current readings and supplied recommendations without assuming windows must always be closed. "
+        "Cooking can generate particles with any fuel, including electricity. "
+        "When a question poses a hypothetical scenario, answer that scenario first; keep it separate from the actual household preferences "
+        "and mention actual preferences only when relevant. If a needed value is marked not provided, say so without guessing."
     )
     readings = (
         "PM2.5: "
@@ -638,13 +852,40 @@ def chat(request: ChatRequest):
         f"{' ' + request.ozone_unit if request.ozone is not None and request.ozone_unit else ''}\n"
         "Nitrogen dioxide: "
         f"{request.nitrogen_dioxide if request.nitrogen_dioxide is not None else 'not provided'}"
-        f"{' ' + request.nitrogen_dioxide_unit if request.nitrogen_dioxide is not None and request.nitrogen_dioxide_unit else ''}"
+        f"{' ' + request.nitrogen_dioxide_unit if request.nitrogen_dioxide is not None and request.nitrogen_dioxide_unit else ''}\n"
+        "Sulphur dioxide: "
+        f"{request.sulphur_dioxide if request.sulphur_dioxide is not None else 'not provided'}"
+        f"{' ' + request.sulphur_dioxide_unit if request.sulphur_dioxide is not None and request.sulphur_dioxide_unit else ''}\n"
+        "Carbon monoxide: "
+        f"{request.carbon_monoxide if request.carbon_monoxide is not None else 'not provided'}"
+        f"{' ' + request.carbon_monoxide_unit if request.carbon_monoxide is not None and request.carbon_monoxide_unit else ''}"
     )
     recommendations = (
         json.dumps(request.recommendations, ensure_ascii=False)
         if request.recommendations is not None
         else "not provided"
     )
+
+    if timing_info and timing_info.get("status") == "ok":
+        timing_context = (
+            f"Deterministic Forecast Calculation Result (AUTHORITATIVE - do not alter numbers):\n"
+            f"- Best Daylight Window: {timing_info['start_time']} to {timing_info['end_time']} ({timing_info['timezone']})\n"
+            f"- Forecast PM2.5 in window: {timing_info['min_val']} to {timing_info['max_val']} {timing_info['unit']} (average {timing_info['avg_val']} {timing_info['unit']})\n"
+            f"- Current comparison PM2.5: {timing_info['current_note']}\n"
+            f"Explain this result warmly and conversationally to the user. Explain why this window reduces particulate exposure while noting that forecasts are estimates."
+        )
+    else:
+        timing_context = "Not requested or not applicable for this question." 
+
+    timing_section = ""
+    if timing_info and timing_info.get("status") == "ok":
+        timing_section = (
+            f"\nAUTHORITATIVE CALCULATED OUTDOOR TIMING RESULT (strictly preserve this time window and these numbers):\n"
+            f"{timing_info['summary']}\n"
+            "Explain to the user naturally why this window is preferable based on the lowest particle exposure, "
+            "but explicitly distinguish this lowest-pollution window from a declaration that outdoor play is safe "
+            "(elevated levels may still carry health risks). Never override high-priority safety recommendations.\n"
+        )
 
     try:
         messages = [
@@ -653,20 +894,23 @@ def chat(request: ChatRequest):
                 "role": "user",
                 "content": (
                     "ACTUAL DASHBOARD CONTEXT\n"
-                        "Outdoor readings below are modelled; they are not "
-                        "indoor measurements.\n"
-                        f"{readings}\n"
-                        "Indoor pollutant measurements: not provided.\n"
-                        "Actual household preferences:\n"
-                        f"Household type: {request.household}\n"
-                        "Air purifier available: "
-                        f"{'Yes' if request.has_air_purifier else 'No'}\n"
-                        f"Cooking fuel: {request.cooking_fuel}\n"
-                        "Existing backend recommendations and priorities "
-                        "(authoritative; preserve as supplied): "
-                        f"{recommendations}\n"
-                        "Treat any hypothetical preferences in the question "
-                        "as a scenario, not as the actual household profile."
+                    "Outdoor readings below are modelled; they are not "
+                    "indoor measurements.\n"
+                    f"{readings}\n"
+                    "Indoor pollutant measurements: not provided.\n"
+                    "Actual household preferences:\n"
+                    f"Household type: {request.household}\n"
+                    "Air purifier available: "
+                    f"{'Yes' if request.has_air_purifier else 'No'}\n"
+                    f"Cooking fuel: {request.cooking_fuel}\n"
+                    "Indoor guidance principles: "
+                    f"{'Household has an air purifier; emphasize running a correctly sized unit in bedrooms/occupied rooms and replacing HEPA filters per schedule.' if request.has_air_purifier else 'Household does not have an air purifier; if affordable, a correctly sized HEPA filter can help reduce indoor particles, but note that indoor air quality has not been measured.'}\n"
+                    "Existing backend recommendations and priorities "
+                    "(authoritative; preserve as supplied): "
+                    f"{recommendations}\n"
+                    f"{timing_section}"
+                    "Treat any hypothetical preferences in the question "
+                    "as a scenario, not as the actual household profile."
                 ),
             },
         ]
