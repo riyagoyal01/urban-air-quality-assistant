@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
+  buildApiUrl,
   buildChatPayload,
   buildIndoorAdvicePayload,
   createRequestSequence,
@@ -225,4 +226,104 @@ test("buildChatPayload handles missing hourly forecast and timezone as null", ()
   assert.equal(payload.hourly_pm2_5, null);
   assert.equal(payload.hourly_time, null);
   assert.equal(payload.timezone, null);
+});
+
+test("buildApiUrl handles base URLs ending in / without producing double slashes", () => {
+  assert.equal(
+    buildApiUrl("https://urban-air-quality-assistant.onrender.com/", "/api/search-location"),
+    "https://urban-air-quality-assistant.onrender.com/api/search-location",
+  );
+  assert.equal(
+    buildApiUrl("http://127.0.0.1:8000/", "/api/recommendations"),
+    "http://127.0.0.1:8000/api/recommendations",
+  );
+});
+
+test("buildApiUrl handles base URLs without trailing /", () => {
+  assert.equal(
+    buildApiUrl("https://urban-air-quality-assistant.onrender.com", "/api/search-location"),
+    "https://urban-air-quality-assistant.onrender.com/api/search-location",
+  );
+  assert.equal(
+    buildApiUrl("http://127.0.0.1:8000", "/api/indoor-advice"),
+    "http://127.0.0.1:8000/api/indoor-advice",
+  );
+});
+
+test("buildApiUrl ensures API paths never contain accidental //", () => {
+  // Relative root slash baseUrl (such as "/" from relative env config)
+  assert.equal(
+    buildApiUrl("/", "/api/search-location"),
+    "/api/search-location",
+  );
+  assert.doesNotMatch(
+    buildApiUrl("/", "/api/search-location"),
+    /^\/\//,
+  );
+
+  // Multiple slashes on base or path
+  assert.equal(
+    buildApiUrl("https://api.example.com///", "///api/search-location"),
+    "https://api.example.com/api/search-location",
+  );
+  assert.equal(
+    buildApiUrl("", "/api/search-location"),
+    "/api/search-location",
+  );
+  assert.equal(
+    buildApiUrl(undefined, "/api/chat"),
+    "/api/chat",
+  );
+  assert.equal(
+    buildApiUrl(null, "api/chat"),
+    "/api/chat",
+  );
+
+  // Verify all five application API routes never produce double slashes
+  const routes = [
+    "/api/search-location",
+    "/api/air-quality",
+    "/api/recommendations",
+    "/api/indoor-advice",
+    "/api/chat",
+  ];
+  for (const route of routes) {
+    const withSlash = buildApiUrl("https://app.render.com/", route);
+    const withoutSlash = buildApiUrl("https://app.render.com", route);
+    const relative = buildApiUrl("/", route);
+    assert.equal(withSlash, `https://app.render.com${route}`);
+    assert.equal(withoutSlash, `https://app.render.com${route}`);
+    assert.equal(relative, route);
+    assert.doesNotMatch(withSlash, /render\.com\/\//);
+    assert.doesNotMatch(relative, /^\/\//);
+  }
+});
+
+test("buildApiUrl preserves query parameters intact", () => {
+  // Query parameters with encoded values
+  assert.equal(
+    buildApiUrl(
+      "https://urban-air-quality-assistant.onrender.com/",
+      "/api/search-location?name=delhi",
+    ),
+    "https://urban-air-quality-assistant.onrender.com/api/search-location?name=delhi",
+  );
+
+  // Query parameters with multiple keys and decimal numbers
+  assert.equal(
+    buildApiUrl(
+      "https://urban-air-quality-assistant.onrender.com/",
+      "/api/air-quality?latitude=28.6139&longitude=77.2090",
+    ),
+    "https://urban-air-quality-assistant.onrender.com/api/air-quality?latitude=28.6139&longitude=77.2090",
+  );
+
+  // Base URL without trailing slash preserves query parameters
+  assert.equal(
+    buildApiUrl(
+      "http://127.0.0.1:8000",
+      "/api/search-location?name=New%20Delhi&country=India",
+    ),
+    "http://127.0.0.1:8000/api/search-location?name=New%20Delhi&country=India",
+  );
 });

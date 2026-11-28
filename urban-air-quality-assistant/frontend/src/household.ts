@@ -1,3 +1,21 @@
+export function buildApiUrl(baseUrl: string | undefined | null, endpointPath: string): string {
+  const cleanPath = (endpointPath ?? "").trim();
+  const normalizedPath = "/" + cleanPath.replace(/^\/+/, "");
+
+  if (!baseUrl) {
+    return normalizedPath;
+  }
+
+  const trimmedBase = baseUrl.trim();
+  const baseWithoutTrailingSlash = trimmedBase.replace(/\/+$/, "");
+
+  if (!baseWithoutTrailingSlash) {
+    return normalizedPath;
+  }
+
+  return `${baseWithoutTrailingSlash}${normalizedPath}`;
+}
+
 export function priorityToClass(priority: string): string {
   return priority.toLowerCase().replace(/\s+/g, "-");
 }

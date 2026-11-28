@@ -1,14 +1,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  buildApiUrl,
   buildChatPayload,
   buildIndoorAdvicePayload,
   createRequestSequence,
   priorityToClass,
 } from "./household";
 
-const API = (import.meta.env.VITE_API_BASE_URL as string | undefined)
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)
   || "http://127.0.0.1:8000";
+
+const api = (endpoint: string) => buildApiUrl(API_BASE_URL, endpoint);
 
 const pollutants = [
   { key: "pm2_5", label: "PM2.5" },
@@ -320,7 +323,7 @@ function App() {
 
     try {
       const response = await fetch(
-        `${API}/api/search-location?name=${encodeURIComponent(city)}`,
+        api(`/api/search-location?name=${encodeURIComponent(city)}`),
         { signal: controller.signal }
       );
 
@@ -391,7 +394,7 @@ function App() {
 
     try {
       const response = await fetch(
-        `${API}/api/air-quality?latitude=${latitude}&longitude=${longitude}`,
+        api(`/api/air-quality?latitude=${latitude}&longitude=${longitude}`),
         { signal: controller.signal }
       );
 
@@ -425,7 +428,7 @@ function App() {
       setData(result);
 
       const recommendationResponse = await fetch(
-        `${API}/api/recommendations`,
+        api("/api/recommendations"),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -494,7 +497,7 @@ function App() {
     indoorRequestAbort.current = controller;
     const location = activeLocation.current;
 
-    void fetch(`${API}/api/indoor-advice`, {
+    void fetch(api("/api/indoor-advice"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
@@ -581,7 +584,7 @@ function App() {
     setChatLoading(true);
 
     try {
-      const response = await fetch(`${API}/api/chat`, {
+      const response = await fetch(api("/api/chat"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildChatPayload(
