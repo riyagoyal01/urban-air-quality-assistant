@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 import httpx
 import json
+import logging
 import ollama
 import os
 from pathlib import Path
@@ -53,6 +54,16 @@ def positive_int_env(name: str, default: int) -> int:
         return value if 1 <= value <= 65535 else default
     except (TypeError, ValueError):
         return default
+
+
+logger = logging.getLogger("urban_air_quality_assistant")
+
+
+def safe_host_repr(host: str | None) -> str:
+    if not host:
+        return "default(http://127.0.0.1:11434)"
+    import re
+    return re.sub(r"://([^:@]+):([^@]+)@", r"://\1:***@", host)
 
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST")
@@ -940,16 +951,36 @@ def chat(request: ChatRequest):
         messages.append({"role": "user", "content": current_question})
         response = call_ollama(messages)
     except (ollama.RequestError, ollama.ResponseError, httpx.HTTPStatusError) as exc:
+        logger.error(
+            "Ollama request error: type=%s, detail=%s, host=%s, model=%s",
+            type(exc).__name__,
+            str(exc),
+            safe_host_repr(OLLAMA_HOST),
+            OLLAMA_MODEL,
+        )
         raise HTTPException(
             status_code=503,
             detail="The local air-quality assistant is temporarily unavailable.",
         ) from exc
     except httpx.TimeoutException as exc:
+        logger.warning(
+            "Ollama request timed out after %.1fs: host=%s, model=%s",
+            OLLAMA_TIMEOUT_SECONDS,
+            safe_host_repr(OLLAMA_HOST),
+            OLLAMA_MODEL,
+        )
         raise HTTPException(
             status_code=504,
             detail="The local air-quality assistant timed out. Please try again.",
         ) from exc
     except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
+        logger.error(
+            "Ollama connection error: type=%s, detail=%s, host=%s, model=%s",
+            type(exc).__name__,
+            str(exc),
+            safe_host_repr(OLLAMA_HOST),
+            OLLAMA_MODEL,
+        )
         raise HTTPException(
             status_code=503,
             detail="The local air-quality assistant is temporarily unavailable.",
@@ -957,6 +988,12 @@ def chat(request: ChatRequest):
 
     answer = extract_ollama_answer(response)
     if answer is None:
+        logger.error(
+            "Ollama response malformed or missing content: response_type=%s, host=%s, model=%s",
+            type(response).__name__,
+            safe_host_repr(OLLAMA_HOST),
+            OLLAMA_MODEL,
+        )
         raise HTTPException(
             status_code=502,
             detail="The local air-quality assistant returned an invalid response.",
