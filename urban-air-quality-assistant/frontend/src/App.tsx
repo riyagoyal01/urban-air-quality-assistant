@@ -640,7 +640,7 @@ function App() {
         setChatError(
           err instanceof Error
             ? err.message
-            : "Unable to send your message. Check that the backend and Ollama are running."
+            : "Unable to send your message. Please check your connection or try again shortly."
         );
       }
     } finally {

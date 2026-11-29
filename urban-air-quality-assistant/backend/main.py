@@ -18,7 +18,7 @@ cors_origins = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
+        "https://urban-air-quality-assistant-zeta.vercel.app,http://localhost:5173,http://127.0.0.1:5173",
     ).split(",")
     if origin.strip()
 ]
@@ -1067,7 +1067,7 @@ def chat(request: ChatRequest):
             )
             raise HTTPException(
                 status_code=502,
-                detail="The local air-quality assistant returned an invalid response.",
+                detail="The air-quality assistant returned an invalid response.",
             )
     except HTTPException:
         raise
@@ -1081,7 +1081,7 @@ def chat(request: ChatRequest):
         )
         raise HTTPException(
             status_code=503,
-            detail="The local air-quality assistant is temporarily unavailable.",
+            detail="The air-quality assistant is temporarily unavailable.",
         ) from exc
     except httpx.TimeoutException as exc:
         timeout_val = GEMINI_TIMEOUT_SECONDS if (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else OLLAMA_TIMEOUT_SECONDS
@@ -1093,7 +1093,7 @@ def chat(request: ChatRequest):
         )
         raise HTTPException(
             status_code=504,
-            detail="The local air-quality assistant timed out. Please try again.",
+            detail="The air-quality assistant timed out. Please try again.",
         ) from exc
     except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
         logger.error(
@@ -1105,7 +1105,7 @@ def chat(request: ChatRequest):
         )
         raise HTTPException(
             status_code=503,
-            detail="The local air-quality assistant is temporarily unavailable.",
+            detail="The air-quality assistant is temporarily unavailable.",
         ) from exc
     except (ValueError, KeyError) as exc:
         logger.error(
@@ -1115,7 +1115,7 @@ def chat(request: ChatRequest):
         )
         raise HTTPException(
             status_code=502,
-            detail="The local air-quality assistant returned an invalid response.",
+            detail="The air-quality assistant returned an invalid response.",
         ) from exc
 
     return {"answer": answer.strip()}
