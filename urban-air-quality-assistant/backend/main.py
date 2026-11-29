@@ -70,8 +70,11 @@ def sanitize_log_text(text: str) -> str:
     import re
     cleaned = re.sub(r"Bearer\s+[^\s\"']+", "Bearer ***", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"key=[\w\.\-]+", "key=***", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"x-goog-api-key:\s*[^\s\"']+", "x-goog-api-key: ***", cleaned, flags=re.IGNORECASE)
     if OLLAMA_API_KEY and OLLAMA_API_KEY.strip():
         cleaned = cleaned.replace(OLLAMA_API_KEY.strip(), "***")
+    if GEMINI_API_KEY and GEMINI_API_KEY.strip():
+        cleaned = cleaned.replace(GEMINI_API_KEY.strip(), "***")
     return cleaned
 
 
@@ -79,6 +82,10 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 OLLAMA_TIMEOUT_SECONDS = positive_float_env("OLLAMA_TIMEOUT_SECONDS", 60)
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_TIMEOUT_SECONDS = positive_float_env("GEMINI_TIMEOUT_SECONDS", 60)
 AIR_QUALITY_TIMEOUT_SECONDS = positive_float_env("AIR_QUALITY_TIMEOUT_SECONDS", 20)
 LOCATION_TIMEOUT_SECONDS = positive_float_env("LOCATION_TIMEOUT_SECONDS", 15)
 BACKEND_HOST = os.getenv("BACKEND_HOST", "127.0.0.1")
@@ -769,6 +776,76 @@ def extract_ollama_answer(response: object) -> str | None:
     return answer
 
 
+def build_gemini_payload(messages: list[dict]) -> dict:
+    system_instructions = []
+    contents = []
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content", "")
+        if not content:
+            continue
+        if role == "system":
+            system_instructions.append(content)
+        elif role == "user":
+            contents.append({
+                "role": "user",
+                "parts": [{"text": content}]
+            })
+        elif role in ("assistant", "model"):
+            contents.append({
+                "role": "model",
+                "parts": [{"text": content}]
+            })
+    if not contents:
+        contents.append({"role": "user", "parts": [{"text": "Hello"}]})
+    payload = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.6,
+            "maxOutputTokens": 2048,
+        }
+    }
+    if system_instructions:
+        payload["systemInstruction"] = {
+            "parts": [{"text": "\n\n".join(system_instructions)}]
+        }
+    return payload
+
+
+def call_gemini(messages: list[dict]) -> str:
+    key = GEMINI_API_KEY.strip() if (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else ""
+    if not key:
+        raise ValueError("GEMINI_API_KEY is not configured")
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": key,
+    }
+    payload = build_gemini_payload(messages)
+
+    with httpx.Client(timeout=GEMINI_TIMEOUT_SECONDS) as client:
+        response = client.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+        data = response.json()
+
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    if not candidates or not isinstance(candidates, list):
+        raise ValueError("Gemini returned invalid or missing candidates")
+
+    first_candidate = candidates[0]
+    content = first_candidate.get("content") if isinstance(first_candidate, dict) else None
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not parts or not isinstance(parts, list):
+        raise ValueError("Gemini response missing parts")
+
+    text = parts[0].get("text") if isinstance(parts[0], dict) else None
+    if not text or not isinstance(text, str):
+        raise ValueError("Gemini returned empty or non-string text")
+
+    return text
+
+
 @app.post("/api/chat")
 def chat(request: ChatRequest):
     recommendations_input = request.recommendations
@@ -964,25 +1041,44 @@ def chat(request: ChatRequest):
                 detail="The question must not be empty.",
             )
         messages.append({"role": "user", "content": current_question})
-        response = call_ollama(messages)
+        if GEMINI_API_KEY and GEMINI_API_KEY.strip():
+            raw_gemini = call_gemini(messages)
+            answer = raw_gemini.strip() if isinstance(raw_gemini, str) else None
+        else:
+            response = call_ollama(messages)
+            answer = extract_ollama_answer(response)
+
+        if not answer:
+            logger.error(
+                "Assistant response malformed or missing content: host=%s, model=%s",
+                safe_host_repr(OLLAMA_HOST) if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else "gemini",
+                OLLAMA_MODEL if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else GEMINI_MODEL,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="The local air-quality assistant returned an invalid response.",
+            )
+    except HTTPException:
+        raise
     except (ollama.RequestError, ollama.ResponseError, httpx.HTTPStatusError) as exc:
         logger.error(
-            "Ollama request error: type=%s, detail=%s, host=%s, model=%s",
+            "Assistant request error: type=%s, detail=%s, host=%s, model=%s",
             type(exc).__name__,
             sanitize_log_text(str(exc)),
-            safe_host_repr(OLLAMA_HOST),
-            OLLAMA_MODEL,
+            safe_host_repr(OLLAMA_HOST) if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else "gemini",
+            OLLAMA_MODEL if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else GEMINI_MODEL,
         )
         raise HTTPException(
             status_code=503,
             detail="The local air-quality assistant is temporarily unavailable.",
         ) from exc
     except httpx.TimeoutException as exc:
+        timeout_val = GEMINI_TIMEOUT_SECONDS if (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else OLLAMA_TIMEOUT_SECONDS
         logger.warning(
-            "Ollama request timed out after %.1fs: host=%s, model=%s",
-            OLLAMA_TIMEOUT_SECONDS,
-            safe_host_repr(OLLAMA_HOST),
-            OLLAMA_MODEL,
+            "Assistant request timed out after %.1fs: host=%s, model=%s",
+            timeout_val,
+            safe_host_repr(OLLAMA_HOST) if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else "gemini",
+            OLLAMA_MODEL if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else GEMINI_MODEL,
         )
         raise HTTPException(
             status_code=504,
@@ -990,29 +1086,26 @@ def chat(request: ChatRequest):
         ) from exc
     except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
         logger.error(
-            "Ollama connection error: type=%s, detail=%s, host=%s, model=%s",
+            "Assistant connection error: type=%s, detail=%s, host=%s, model=%s",
             type(exc).__name__,
             sanitize_log_text(str(exc)),
-            safe_host_repr(OLLAMA_HOST),
-            OLLAMA_MODEL,
+            safe_host_repr(OLLAMA_HOST) if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else "gemini",
+            OLLAMA_MODEL if not (GEMINI_API_KEY and GEMINI_API_KEY.strip()) else GEMINI_MODEL,
         )
         raise HTTPException(
             status_code=503,
             detail="The local air-quality assistant is temporarily unavailable.",
         ) from exc
-
-    answer = extract_ollama_answer(response)
-    if answer is None:
+    except (ValueError, KeyError) as exc:
         logger.error(
-            "Ollama response malformed or missing content: response_type=%s, host=%s, model=%s",
-            type(response).__name__,
-            safe_host_repr(OLLAMA_HOST),
-            OLLAMA_MODEL,
+            "Assistant payload error: type=%s, detail=%s",
+            type(exc).__name__,
+            sanitize_log_text(str(exc)),
         )
         raise HTTPException(
             status_code=502,
             detail="The local air-quality assistant returned an invalid response.",
-        )
+        ) from exc
 
     return {"answer": answer.strip()}
 

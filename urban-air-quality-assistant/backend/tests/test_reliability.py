@@ -248,6 +248,76 @@ class ReliabilityTests(unittest.TestCase):
             self.assertIn("Bearer ***", logged_text)
             self.assertIn("key=***", logged_text)
 
+    def test_build_gemini_payload_structure(self):
+        messages = [
+            {"role": "system", "content": "You are an assistant."},
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi there!"},
+            {"role": "user", "content": "How is the air?"},
+        ]
+        payload = main.build_gemini_payload(messages)
+        self.assertIn("systemInstruction", payload)
+        self.assertEqual(payload["systemInstruction"]["parts"][0]["text"], "You are an assistant.")
+        self.assertEqual(len(payload["contents"]), 3)
+        self.assertEqual(payload["contents"][0]["role"], "user")
+        self.assertEqual(payload["contents"][0]["parts"][0]["text"], "Hello")
+        self.assertEqual(payload["contents"][1]["role"], "model")
+        self.assertEqual(payload["contents"][1]["parts"][0]["text"], "Hi there!")
+        self.assertEqual(payload["contents"][2]["role"], "user")
+        self.assertEqual(payload["generationConfig"]["temperature"], 0.6)
+        self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 2048)
+
+    def test_call_gemini_success(self):
+        fake_response = FakeResponse({
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": "Gemini answer here"}]
+                    }
+                }
+            ]
+        }, status_code=200)
+
+        with patch.object(main, "GEMINI_API_KEY", "fake-gemini-key"), \
+             patch.object(main.httpx.Client, "post", return_value=fake_response):
+            ans = main.call_gemini([{"role": "user", "content": "test"}])
+            self.assertEqual(ans, "Gemini answer here")
+
+    def test_chat_routes_to_gemini_when_key_present(self):
+        client = TestClient(main.app)
+        with patch.object(main, "GEMINI_API_KEY", "active-gemini-key"), \
+             patch.object(main, "call_gemini", return_value="Response from Gemini") as mock_gemini:
+            resp = client.post("/api/chat", json={
+                "question": "What is PM2.5?",
+                "household": "family_with_children",
+                "has_air_purifier": False,
+                "cooking_fuel": "lpg",
+            })
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["answer"], "Response from Gemini")
+            mock_gemini.assert_called_once()
+
+    def test_gemini_api_key_masked_in_logs_on_error(self):
+        client = TestClient(main.app)
+        secret = "secret-gemini-key-999"
+        req = httpx.Request("POST", "https://generativelanguage.googleapis.com")
+        resp = httpx.Response(403, request=req, text=f"Invalid x-goog-api-key: {secret}")
+        err = httpx.HTTPStatusError(f"Forbidden with x-goog-api-key: {secret}", request=req, response=resp)
+
+        with patch.object(main, "GEMINI_API_KEY", secret), \
+             self.assertLogs(main.logger, level="ERROR") as cm:
+            with patch.object(main, "call_gemini", side_effect=err):
+                response = client.post("/api/chat", json={
+                    "question": "test question",
+                    "household": "family_with_children",
+                    "has_air_purifier": False,
+                    "cooking_fuel": "lpg",
+                })
+            self.assertEqual(response.status_code, 503)
+            logged_text = " ".join(cm.output)
+            self.assertNotIn(secret, logged_text)
+            self.assertIn("x-goog-api-key: ***", logged_text)
+
     def test_open_meteo_timeout_is_504(self):
         fake = FakeAsyncClient(error=httpx.ReadTimeout("timeout"))
         with patch.object(main.httpx, "AsyncClient", return_value=fake):
