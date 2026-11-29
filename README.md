@@ -112,3 +112,9 @@ npm run build
 ## Data Limitations
 
 Open-Meteo readings are modelled outdoor estimates, not measurements from an indoor sensor or local ground station. Indoor air quality is not inferred from outdoor concentrations. Missing readings remain missing rather than being replaced with zero or invented values.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
