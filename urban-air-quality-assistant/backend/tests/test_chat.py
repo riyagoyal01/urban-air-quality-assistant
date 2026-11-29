@@ -12,6 +12,13 @@ import main
 
 
 class ChatEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.key_patcher = patch.object(main, "GEMINI_API_KEY", None)
+        self.key_patcher.start()
+
+    def tearDown(self):
+        self.key_patcher.stop()
+
     def test_chat_prompt_includes_current_dashboard_values(self):
         client = TestClient(main.app)
         ollama_response = SimpleNamespace(

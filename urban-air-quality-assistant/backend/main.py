@@ -84,7 +84,7 @@ OLLAMA_TIMEOUT_SECONDS = positive_float_env("OLLAMA_TIMEOUT_SECONDS", 60)
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_TIMEOUT_SECONDS = positive_float_env("GEMINI_TIMEOUT_SECONDS", 60)
 AIR_QUALITY_TIMEOUT_SECONDS = positive_float_env("AIR_QUALITY_TIMEOUT_SECONDS", 20)
 LOCATION_TIMEOUT_SECONDS = positive_float_env("LOCATION_TIMEOUT_SECONDS", 15)
@@ -817,17 +817,28 @@ def call_gemini(messages: list[dict]) -> str:
     if not key:
         raise ValueError("GEMINI_API_KEY is not configured")
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    model_name = GEMINI_MODEL.strip() if (GEMINI_MODEL and GEMINI_MODEL.strip()) else "gemini-3.5-flash-lite"
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": key,
     }
     payload = build_gemini_payload(messages)
 
-    with httpx.Client(timeout=GEMINI_TIMEOUT_SECONDS) as client:
-        response = client.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        data = response.json()
+    def _post(target_model: str):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent?key={key}"
+        with httpx.Client(timeout=GEMINI_TIMEOUT_SECONDS) as client:
+            return client.post(url, headers=headers, json=payload)
+
+    response = _post(model_name)
+    if response.status_code == 404 and model_name != "gemini-3.5-flash-lite":
+        logger.warning(
+            "Gemini model '%s' returned 404; automatically falling back to 'gemini-3.5-flash-lite'",
+            model_name,
+        )
+        response = _post("gemini-3.5-flash-lite")
+
+    response.raise_for_status()
+    data = response.json()
 
     candidates = data.get("candidates") if isinstance(data, dict) else None
     if not candidates or not isinstance(candidates, list):

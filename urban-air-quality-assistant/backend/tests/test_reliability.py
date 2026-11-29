@@ -50,6 +50,13 @@ class FakeAsyncClient:
 
 
 class ReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.key_patcher = patch.object(main, "GEMINI_API_KEY", None)
+        self.key_patcher.start()
+
+    def tearDown(self):
+        self.key_patcher.stop()
+
     def test_location_search_success(self):
         fake = FakeAsyncClient(response=FakeResponse({
             "results": [{
@@ -282,6 +289,34 @@ class ReliabilityTests(unittest.TestCase):
              patch.object(main.httpx.Client, "post", return_value=fake_response):
             ans = main.call_gemini([{"role": "user", "content": "test"}])
             self.assertEqual(ans, "Gemini answer here")
+
+    def test_call_gemini_404_fallback(self):
+        resp_404 = FakeResponse({"error": "model not found"}, status_code=404)
+        resp_200 = FakeResponse({
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": "Fallback answer"}]
+                    }
+                }
+            ]
+        }, status_code=200)
+
+        calls = []
+        def fake_post(self, url, **kwargs):
+            calls.append(url)
+            if "gemini-nonexistent" in url:
+                return resp_404
+            return resp_200
+
+        with patch.object(main, "GEMINI_API_KEY", "fake-gemini-key"), \
+             patch.object(main, "GEMINI_MODEL", "gemini-nonexistent"), \
+             patch.object(main.httpx.Client, "post", fake_post):
+            ans = main.call_gemini([{"role": "user", "content": "test"}])
+            self.assertEqual(ans, "Fallback answer")
+            self.assertEqual(len(calls), 2)
+            self.assertIn("gemini-nonexistent", calls[0])
+            self.assertIn("gemini-3.5-flash-lite", calls[1])
 
     def test_chat_routes_to_gemini_when_key_present(self):
         client = TestClient(main.app)
